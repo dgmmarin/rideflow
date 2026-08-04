@@ -1,0 +1,18 @@
+version: "2"
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - unused
+linters-settings:
+  errcheck:
+    check-type-assertions: true
+issues:
+  exclude-rules:
+    # gateway edge — RealIP intentional at the public boundary
+    - path: services/api-gateway
+      linters: [staticcheck]
+      text: "SA1019"
+

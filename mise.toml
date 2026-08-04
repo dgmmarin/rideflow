@@ -1,0 +1,199 @@
+# mise.toml — pinned toolchain + task runner for RideFlow.
+#
+# Quick start:
+#   mise install        # provision Go + all CLI tools (one time)
+#   mise run start       # build the full stack, bring it up, smoke-test it
+#   mise tasks           # list every available task
+#
+# Docker is provided by the host. Flutter stays on FVM (mobile/.fvm); mobile
+# tasks shell out to `fvm flutter ...`.
+
+[tools]
+go = "1.25.0"                  # matches go.work and every services/*/go.mod
+
+# Go codegen + lint loop (skills/go-tdd-backend)
+golangci-lint = "latest"
+sqlc          = "latest"
+gomigrate     = "latest"       # golang-migrate, forward-only migrations (binary: `migrate`)
+"go:github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen" = "latest"
+"go:github.com/air-verse/air" = "latest"   # hot reload (docker-compose.dev overlay)
+
+# Protobuf / gRPC internal contracts (docs/architecture/04-tech-stack.md)
+buf = "latest"
+"go:google.golang.org/protobuf/cmd/protoc-gen-go"  = "latest"
+"go:google.golang.org/grpc/cmd/protoc-gen-go-grpc" = "latest"
+
+# OpenAPI tooling — edge contracts -> Dart client + spec validation (skills/openapi-contract)
+java   = "temurin-21"   # openapi-generator runs on the JVM
+node   = "lts"          # runs the openapi-generator-cli wrapper
+"npm:@openapitools/openapi-generator-cli" = "latest"   # binary: openapi-generator-cli
+python = "3.12"         # for openapi-spec-validator
+
+[env]
+COMPOSE_FILE = "docker/docker-compose.yml"   # tasks/CLI can omit -f
+# Gateway is published on the host at GATEWAY_PORT (default 18080; host 8080 is
+# commonly already in use). The smoke test reads GATEWAY_URL.
+GATEWAY_PORT = "18080"
+GATEWAY_URL  = "http://localhost:18080"
+# NOTE: do not set GOFLAGS=-mod=mod — this is a go.work workspace and Go 1.25+
+# rejects -mod=mod in workspace mode. `go work sync` keeps go.work.sum current.
+
+# ── Run the platform ──────────────────────────────────────────────────────────
+
+[tasks.start]
+description = "Bring up the full stack (build) and smoke-test it"
+run = [
+  "docker compose up -d --build",
+  "mise run smoke",
+]
+
+[tasks.up]
+description = "Start the full platform in the foreground (parity with `make up`)"
+run = "docker compose up --build"
+
+[tasks.up-infra]
+description = "Start infra only (postgres, redis, nats) for IDE-based service dev"
+run = "docker compose up -d postgres redis nats"
+
+[tasks.dev]
+description = "Start the stack with hot reload (air) via the dev overlay"
+run = "docker compose -f docker/docker-compose.yml -f docker/docker-compose.dev.yml up"
+
+[tasks.down]
+description = "Stop all containers, keep volumes"
+run = "docker compose down"
+
+[tasks.down-v]
+description = "Stop all containers and delete volumes"
+run = "docker compose down -v"
+
+[tasks.logs]
+description = "Tail logs for one service, e.g. mise run logs auth"
+run = "docker compose logs -f {{arg(name='svc')}}"
+
+[tasks.build]
+description = "Build all service images"
+run = "docker compose build"
+
+[tasks.smoke]
+description = "Run the end-to-end rider-journey smoke test"
+run = "scripts/smoke-test.sh"
+
+# ── Go dev loop ─────────────────────────────────────────────────────────────────
+
+[tasks.test]
+description = "Run all Go tests with the race detector"
+run = "go test ./services/.../... ./pkg/... -race -count=1"
+
+[tasks.test-docker]
+description = "Run Go tests in a container (no local Go needed)"
+run = """
+docker run --rm \
+  -v "$PWD":/src -w /src \
+  golang:1.25-alpine \
+  go test ./services/.../... ./pkg/... -race -count=1
+"""
+
+[tasks.lint]
+description = "golangci-lint + go vet + gofmt check"
+run = [
+  "golangci-lint run",
+  "go vet ./...",
+  'test -z "$(gofmt -l .)" || { echo "gofmt needed on:"; gofmt -l .; exit 1; }',
+]
+
+[tasks.sync]
+description = "Sync go.work modules (generates go.sum files)"
+run = "go work sync"
+
+# ── Code generation ──────────────────────────────────────────────────────────
+
+[tasks.gen]
+description = "Regenerate everything: sqlc, OpenAPI server types, proto, Dart client"
+depends = ["gen-sqlc", "gen-oapi", "gen-proto", "gen-dart"]
+
+[tasks.gen-sqlc]
+description = "sqlc generate for every service that has a sqlc.yaml"
+run = '''
+set -e
+found=0
+for cfg in services/*/sqlc.yaml; do
+  [ -e "$cfg" ] || continue
+  found=1
+  echo "sqlc generate: $cfg"
+  ( cd "$(dirname "$cfg")" && sqlc generate )
+done
+[ "$found" = 1 ] || echo "no services/*/sqlc.yaml yet — nothing to generate"
+'''
+
+[tasks.gen-oapi]
+description = "Generate Go server types from api/openapi/*.yaml (oapi-codegen)"
+run = '''
+set -e
+echo "Run oapi-codegen per service spec. Example:"
+echo "  oapi-codegen -generate types,chi-server -package trip \\"
+echo "    api/openapi/trip-service.yaml > services/trip/internal/adapters/http/oapi_gen.go"
+echo "Wire concrete invocations as service specs land (see skills/openapi-contract)."
+'''
+
+[tasks.gen-proto]
+description = "Generate Go gRPC stubs from protobuf (buf generate)"
+run = '''
+if [ -f buf.gen.yaml ] || [ -f buf.yaml ]; then
+  buf generate
+else
+  echo "no buf.yaml / buf.gen.yaml yet — add them before generating proto stubs"
+fi
+'''
+
+[tasks.gen-dart]
+description = "Generate the Dart API client from OpenAPI (openapi-generator, dart-dio)"
+run = '''
+set -e
+out="mobile/lib/api"
+for spec in api/openapi/auth-service.yaml api/openapi/trip-service.yaml \
+            api/openapi/pricing-service.yaml api/openapi/payment-service.yaml \
+            api/openapi/user-service.yaml; do
+  [ -e "$spec" ] || continue
+  echo "openapi-generator: $spec"
+  openapi-generator-cli generate -g dart-dio -i "$spec" -o "$out"
+done
+'''
+
+[tasks.validate-openapi]
+description = "Validate OpenAPI specs with openapi-spec-validator"
+run = '''
+set -e
+python -m pip install --quiet openapi-spec-validator pyyaml
+python - <<'PY'
+import sys, yaml
+from openapi_spec_validator import validate
+specs = ["auth-service","trip-service","pricing-service","payment-service","user-service"]
+for f in specs:
+    p = f"api/openapi/{f}.yaml"
+    try:
+        validate(yaml.safe_load(open(p)))
+        print("ok  ", p)
+    except FileNotFoundError:
+        print("skip", p, "(not present yet)")
+    except Exception as e:
+        print("FAIL", p, e); sys.exit(1)
+PY
+'''
+
+# ── Mobile (Flutter via FVM) ────────────────────────────────────────────────────
+
+[tasks.mobile-test]
+description = "Run Flutter unit/widget tests (via FVM)"
+dir = "mobile"
+run = "fvm flutter test"
+
+[tasks.mobile-rider]
+description = "Run the Flutter rider flavor (via FVM)"
+dir = "mobile"
+run = "fvm flutter run -t lib/main_rider.dart"
+
+[tasks.mobile-driver]
+description = "Run the Flutter driver flavor (via FVM)"
+dir = "mobile"
+run = "fvm flutter run -t lib/main_driver.dart"

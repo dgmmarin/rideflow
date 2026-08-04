@@ -1,0 +1,80 @@
+openapi: 3.1.0
+info:
+  title: RideFlow Matching Service
+  version: 1.0.0
+  description: >
+    Driver matching: ride-offer push and accept/decline. Offers are created
+    internally from trip.requested events; drivers receive them over SSE.
+servers:
+  - url: https://api.rideflow.local/v1
+tags:
+  - name: matching
+security:
+  - bearerAuth: []
+paths:
+  /drivers/me/stream:
+    get:
+      tags: [matching]
+      summary: Live ride-offer stream for the authenticated driver (SSE)
+      description: >
+        Long-lived `text/event-stream`. Each `data:` line is a JSON envelope
+        `{"type":"offer","data":Offer}` when a trip is offered to this driver,
+        and optionally `{"type":"offer_revoked","data":{"trip_id":"<uuid>"}}`
+        when an offer is withdrawn or times out. The driver id is taken from the
+        authenticated principal (gateway injects it); there is no path param.
+      operationId: streamDriverOffers
+      responses:
+        '200':
+          description: SSE stream of ride offers.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '401':
+          $ref: 'common.yaml#/components/responses/Unauthorized'
+  /trips/{tripId}/accept:
+    post:
+      tags: [matching]
+      summary: Driver accepts the current offer for a trip
+      operationId: acceptOffer
+      parameters:
+        - { name: tripId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Matched to this driver. }
+        '404': { description: No active offer for this trip. }
+        '403': { description: Offer not addressed to this driver. }
+        '409': { description: Trip already matched to another driver. }
+  /trips/{tripId}/decline:
+    post:
+      tags: [matching]
+      summary: Driver declines the current offer (re-offers to the next candidate)
+      operationId: declineOffer
+      parameters:
+        - { name: tripId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Declined; offer advances to the next candidate. }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    Offer:
+      type: object
+      required: [trip_id, pickup, product_type, expires_at]
+      description: >
+        A ride offered to a driver. dropoff is intentionally omitted — matching
+        does not receive it (it consumes only pickup/product_type from
+        trip.requested); the driver app fetches full trip detail on accept.
+      properties:
+        trip_id:
+          type: string
+          format: uuid
+        pickup:
+          $ref: 'common.yaml#/components/schemas/Location'
+        product_type:
+          $ref: 'common.yaml#/components/schemas/ProductType'
+        expires_at:
+          type: string
+          format: date-time

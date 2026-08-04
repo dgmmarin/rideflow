@@ -1,0 +1,253 @@
+openapi: 3.1.0
+info:
+  title: RideFlow Trip Service
+  version: 1.0.0
+  description: >
+    The trip lifecycle: create a trip from an accepted quote, drive it through the state
+    machine via driver/rider actions, and cancel. Source of truth for trip state.
+    See docs/architecture/03-data-model.md for the authoritative state machine.
+servers:
+  - url: https://api.rideflow.local/v1
+tags:
+  - name: trips
+security:
+  - bearerAuth: []
+paths:
+  /trips:
+    post:
+      tags: [trips]
+      summary: Create a trip from an accepted quote (rider)
+      operationId: createTrip
+      parameters:
+        - $ref: 'common.yaml#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [quote_id, pickup, dropoff]
+              properties:
+                quote_id:
+                  type: string
+                  description: Must reference an unexpired quote from pricing-service.
+                pickup:
+                  $ref: 'common.yaml#/components/schemas/Location'
+                dropoff:
+                  $ref: 'common.yaml#/components/schemas/Location'
+      responses:
+        '201':
+          description: Trip created in REQUESTED, transitioning to MATCHING.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Trip'
+        '400':
+          $ref: 'common.yaml#/components/responses/BadRequest'
+        '409':
+          description: Quote expired or already used.
+          content:
+            application/json:
+              schema:
+                $ref: 'common.yaml#/components/schemas/Error'
+  /trips/{tripId}:
+    get:
+      tags: [trips]
+      summary: Get a trip (participant only)
+      operationId: getTrip
+      parameters:
+        - $ref: '#/components/parameters/TripId'
+      responses:
+        '200':
+          description: The trip.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Trip'
+        '404':
+          description: Not found or not a participant.
+  /trips/{tripId}/cancel:
+    post:
+      tags: [trips]
+      summary: Cancel a trip (rider or driver)
+      operationId: cancelTrip
+      parameters:
+        - $ref: '#/components/parameters/TripId'
+        - $ref: 'common.yaml#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Cancelled. Includes any cancellation fee that applies.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Trip'
+                  - type: object
+                    properties:
+                      cancellation_fee:
+                        $ref: 'common.yaml#/components/schemas/Money'
+        '409':
+          description: Trip is in a state that cannot be cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: 'common.yaml#/components/schemas/Error'
+  /trips/{tripId}/accept:
+    post:
+      tags: [trips]
+      summary: Driver accepts an offered trip
+      operationId: acceptTrip
+      parameters:
+        - $ref: '#/components/parameters/TripId'
+      responses:
+        '200':
+          description: Accepted; trip is now MATCHED to this driver.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Trip'
+        '409':
+          description: Already taken by another driver or offer expired.
+          content:
+            application/json:
+              schema:
+                $ref: 'common.yaml#/components/schemas/Error'
+  /trips/{tripId}/arrive:
+    post:
+      tags: [trips]
+      summary: Driver marks arriving at pickup (MATCHED -> ARRIVING)
+      operationId: arriveTrip
+      parameters:
+        - $ref: '#/components/parameters/TripId'
+      responses:
+        '200':
+          description: State advanced.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Trip'
+        '409':
+          description: Illegal transition from current state.
+  /trips/{tripId}/start:
+    post:
+      tags: [trips]
+      summary: Driver starts the trip (ARRIVING -> IN_PROGRESS)
+      operationId: startTrip
+      parameters:
+        - $ref: '#/components/parameters/TripId'
+      responses:
+        '200':
+          description: State advanced.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Trip'
+        '409':
+          description: Illegal transition from current state.
+  /trips/{tripId}/complete:
+    post:
+      tags: [trips]
+      summary: Driver completes the trip (IN_PROGRESS -> COMPLETED with final fare)
+      operationId: completeTrip
+      parameters:
+        - $ref: '#/components/parameters/TripId'
+        - $ref: 'common.yaml#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Completed; final fare attached. Emits TripCompleted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Trip'
+        '409':
+          description: Illegal transition or final fare unavailable.
+  /trips/{tripId}/stream:
+    get:
+      tags: [trips]
+      summary: Live trip event stream (Server-Sent Events)
+      description: >
+        Long-lived `text/event-stream`. Each SSE `data:` line is a JSON envelope
+        `{type, ...}`. The first frame is `{"type":"snapshot","trip":Trip}`.
+        Subsequent frames mirror trip state events (e.g. `TripMatching`,
+        `TripMatched`, `TripCompleted`, `TripCancelled`) as `{"type":<event>,"data":...}`.
+        Once a driver is assigned, live positions are relayed as
+        `{"type":"driver_location","data":DriverLocation}` and ETA updates as
+        `{"type":"eta","data":EtaUpdate}`. Resumable via the `Last-Event-ID` header.
+      operationId: streamTrip
+      parameters:
+        - $ref: '#/components/parameters/TripId'
+      responses:
+        '200':
+          description: SSE stream of trip events and live driver positions.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '404':
+          description: Trip not found.
+        '403':
+          description: Caller is not a participant.
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    TripId:
+      name: tripId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    TripState:
+      type: string
+      enum: [REQUESTED, MATCHING, MATCHED, ARRIVING, IN_PROGRESS, COMPLETED, CANCELLED, NO_DRIVERS]
+    DriverLocation:
+      type: object
+      required: [driver_id, lat, lng, at]
+      description: A live driver position relayed over the trip SSE stream (ADR-006).
+      properties:
+        driver_id: { type: string, format: uuid }
+        lat: { type: number, format: double }
+        lng: { type: number, format: double }
+        at:  { type: string, format: date-time }
+    EtaUpdate:
+      type: object
+      required: [eta_seconds]
+      description: Recomputed ETA for the active leg, pushed over the trip SSE stream.
+      properties:
+        eta_seconds: { type: integer }
+        polyline:    { type: string, description: "Encoded polyline of the remaining route." }
+    Trip:
+      type: object
+      required: [id, state, rider_id, pickup, dropoff, requested_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          $ref: '#/components/schemas/TripState'
+        rider_id:
+          type: string
+          format: uuid
+        driver_id:
+          type: [string, "null"]
+          format: uuid
+        pickup:
+          $ref: 'common.yaml#/components/schemas/Location'
+        dropoff:
+          $ref: 'common.yaml#/components/schemas/Location'
+        product_type:
+          $ref: 'common.yaml#/components/schemas/ProductType'
+        quoted_fare:
+          $ref: 'common.yaml#/components/schemas/Money'
+        final_fare:
+          $ref: 'common.yaml#/components/schemas/Money'
+        eta_seconds:
+          type: [integer, "null"]
+        requested_at:
+          type: string
+          format: date-time

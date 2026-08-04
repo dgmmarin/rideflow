@@ -1,0 +1,234 @@
+openapi: 3.1.0
+info:
+  title: RideFlow User Service
+  version: 1.0.0
+  description: Rider and driver profiles, driver documents, and vehicles. Not auth.
+servers:
+  - url: https://api.rideflow.local/v1
+    description: Local gateway
+tags:
+  - name: profile
+  - name: driver
+  - name: vehicle
+security:
+  - bearerAuth: []
+paths:
+  /me:
+    get:
+      tags: [profile]
+      summary: Get my profile
+      operationId: getMyProfile
+      responses:
+        '200':
+          description: Current user's profile.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '401':
+          $ref: 'common.yaml#/components/responses/Unauthorized'
+    patch:
+      tags: [profile]
+      summary: Update my profile
+      operationId: updateMyProfile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProfileUpdate'
+      responses:
+        '200':
+          description: Updated profile.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+        '400':
+          $ref: 'common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: 'common.yaml#/components/responses/Unauthorized'
+
+  /me/driver:
+    post:
+      tags: [driver]
+      summary: Register as a driver (creates a driver profile in PENDING state)
+      operationId: registerAsDriver
+      responses:
+        '201':
+          description: Driver profile created in PENDING state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverProfile'
+        '409':
+          description: Driver profile already exists.
+          content:
+            application/json:
+              schema:
+                $ref: 'common.yaml#/components/schemas/Error'
+        '401':
+          $ref: 'common.yaml#/components/responses/Unauthorized'
+
+  /drivers/{id}:
+    get:
+      tags: [driver]
+      summary: Read a driver's public profile (for riders and matching)
+      operationId: getDriverProfile
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Driver's public profile including vehicle and rating.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriverPublicProfile'
+        '404':
+          description: Driver not found.
+          content:
+            application/json:
+              schema:
+                $ref: 'common.yaml#/components/schemas/Error'
+
+  /vehicles:
+    post:
+      tags: [vehicle]
+      summary: Add a vehicle to my driver profile
+      operationId: addVehicle
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VehicleInput'
+      responses:
+        '201':
+          description: Vehicle added.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Vehicle'
+        '400':
+          $ref: 'common.yaml#/components/responses/BadRequest'
+        '401':
+          $ref: 'common.yaml#/components/responses/Unauthorized'
+
+  /vehicles/{id}:
+    put:
+      tags: [vehicle]
+      summary: Update a vehicle
+      operationId: updateVehicle
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VehicleInput'
+      responses:
+        '200':
+          description: Vehicle updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Vehicle'
+        '404':
+          description: Vehicle not found.
+          content:
+            application/json:
+              schema:
+                $ref: 'common.yaml#/components/schemas/Error'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    Profile:
+      type: object
+      required: [id, phone, role, created_at]
+      properties:
+        id:
+          type: string
+        display_name:
+          type: string
+        phone:
+          type: string
+        role:
+          type: string
+          enum: [rider, driver, admin]
+        created_at:
+          type: string
+          format: date-time
+
+    ProfileUpdate:
+      type: object
+      properties:
+        display_name:
+          type: string
+          maxLength: 100
+
+    DriverProfile:
+      type: object
+      required: [profile_id, status]
+      properties:
+        profile_id:
+          type: string
+        status:
+          type: string
+          enum: [pending, approved, suspended]
+        rating_avg:
+          type: number
+          format: double
+          nullable: true
+
+    DriverPublicProfile:
+      type: object
+      required: [id, display_name, status]
+      properties:
+        id:
+          type: string
+        display_name:
+          type: string
+        status:
+          type: string
+        rating_avg:
+          type: number
+          nullable: true
+        vehicle:
+          $ref: '#/components/schemas/Vehicle'
+
+    Vehicle:
+      type: object
+      required: [id, driver_id, plate, product_type]
+      properties:
+        id:
+          type: string
+        driver_id:
+          type: string
+        plate:
+          type: string
+        product_type:
+          $ref: 'common.yaml#/components/schemas/ProductType'
+
+    VehicleInput:
+      type: object
+      required: [plate, product_type]
+      properties:
+        plate:
+          type: string
+          maxLength: 20
+        product_type:
+          $ref: 'common.yaml#/components/schemas/ProductType'

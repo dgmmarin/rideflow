@@ -1,0 +1,17 @@
+go 1.25.0
+
+use (
+	./pkg
+	./services/api-gateway
+	./services/auth
+	./services/location
+	./services/maps
+	./services/matching
+	./services/notification
+	./services/payment
+	./services/pricing
+	./services/rating
+	./services/stub
+	./services/trip
+	./services/user
+)

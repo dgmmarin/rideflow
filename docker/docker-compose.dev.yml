@@ -1,0 +1,30 @@
+# RideFlow — dev overlay. Adds hot reload to every Go service.
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up
+#
+# Overrides the image command to run `air`, which rebuilds on file change.
+# Source is bind-mounted so edits on the host trigger an in-container rebuild.
+# Use a golang image here (the distroless runtime image has no toolchain).
+
+x-dev-go: &dev-go
+  image: golang:1.22-alpine
+  working_dir: /src
+  volumes:
+    - ..:/src:cached
+    - gomodcache:/go/pkg/mod
+  # `air` reads .air.toml per service; SERVICE selects which cmd/server to watch.
+  command: ["sh", "-lc", "go install github.com/air-verse/air@latest && air -c services/$${SERVICE}/.air.toml"]
+
+services:
+  auth:         { <<: *dev-go, environment: { SERVICE: auth } }
+  user:         { <<: *dev-go, environment: { SERVICE: user } }
+  location:     { <<: *dev-go, environment: { SERVICE: location } }
+  matching:     { <<: *dev-go, environment: { SERVICE: matching } }
+  trip:         { <<: *dev-go, environment: { SERVICE: trip } }
+  pricing:      { <<: *dev-go, environment: { SERVICE: pricing } }
+  payment:      { <<: *dev-go, environment: { SERVICE: payment } }
+  rating:       { <<: *dev-go, environment: { SERVICE: rating } }
+  notification: { <<: *dev-go, environment: { SERVICE: notification } }
+  gateway:      { <<: *dev-go, environment: { SERVICE: api-gateway } }
+
+volumes:
+  gomodcache:

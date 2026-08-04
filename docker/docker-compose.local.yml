@@ -1,0 +1,15 @@
+# Local override: remap published host ports to a high, non-default range so
+# RideFlow can't collide with other containers/services already on the host.
+# `!override` replaces the base compose `ports` list entirely (otherwise Compose
+# merges/appends and the default ports stay bound too).
+# Internal container ports are unchanged (services still talk on :8080/:5432/etc).
+#   docker compose -f docker/docker-compose.yml -f docker/docker-compose.local.yml up
+services:
+  postgres:
+    ports: !override ["15432:5432"]
+  redis:
+    ports: !override ["16379:6379"]
+  nats:
+    ports: !override ["14222:4222", "18222:8222"]
+  gateway:
+    ports: !override ["18080:8080"]

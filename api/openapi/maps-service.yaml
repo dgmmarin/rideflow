@@ -1,0 +1,123 @@
+openapi: 3.1.0
+info:
+  title: RideFlow Maps Service
+  version: 1.0.0
+  description: >
+    Geocoding, place autocomplete, and route metrics. Backed by a pluggable
+    provider (local keyless default; Google Maps Platform in production).
+servers:
+  - url: https://api.rideflow.local/v1
+tags:
+  - name: maps
+security:
+  - bearerAuth: []
+paths:
+  /maps/route:
+    get:
+      tags: [maps]
+      summary: Distance, duration, and polyline for a pickup→dropoff pair
+      operationId: getRoute
+      parameters:
+        - { name: from_lat, in: query, required: true, schema: { type: number, format: double } }
+        - { name: from_lng, in: query, required: true, schema: { type: number, format: double } }
+        - { name: to_lat,   in: query, required: true, schema: { type: number, format: double } }
+        - { name: to_lng,   in: query, required: true, schema: { type: number, format: double } }
+      responses:
+        '200':
+          description: Route metrics.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RouteMetrics'
+        '400':
+          $ref: 'common.yaml#/components/responses/BadRequest'
+  /maps/autocomplete:
+    get:
+      tags: [maps]
+      summary: Place suggestions for a partial query
+      operationId: autocomplete
+      parameters:
+        - { name: q,   in: query, required: true,  schema: { type: string, minLength: 1 } }
+        - { name: lat, in: query, required: false, schema: { type: number, format: double } }
+        - { name: lng, in: query, required: false, schema: { type: number, format: double } }
+      responses:
+        '200':
+          description: Ranked place suggestions.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PlaceSuggestion'
+        '400':
+          $ref: 'common.yaml#/components/responses/BadRequest'
+  /maps/place/{place_id}:
+    get:
+      tags: [maps]
+      summary: Resolve a suggestion to a concrete location
+      operationId: getPlace
+      parameters:
+        - { name: place_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The resolved location.
+          content:
+            application/json:
+              schema:
+                $ref: 'common.yaml#/components/schemas/Location'
+        '404':
+          description: Unknown place_id.
+          content:
+            application/json:
+              schema:
+                $ref: 'common.yaml#/components/schemas/Error'
+  /maps/geocode:
+    get:
+      tags: [maps]
+      summary: Forward geocode (?q=) or reverse geocode (?lat=&lng=)
+      operationId: geocode
+      parameters:
+        - { name: q,   in: query, required: false, schema: { type: string } }
+        - { name: lat, in: query, required: false, schema: { type: number, format: double } }
+        - { name: lng, in: query, required: false, schema: { type: number, format: double } }
+      responses:
+        '200':
+          description: The matched location.
+          content:
+            application/json:
+              schema:
+                $ref: 'common.yaml#/components/schemas/Location'
+        '400':
+          $ref: 'common.yaml#/components/responses/BadRequest'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    RouteMetrics:
+      type: object
+      required: [distance_m, duration_s, polyline]
+      properties:
+        distance_m:
+          type: integer
+          description: Route distance in metres.
+        duration_s:
+          type: integer
+          description: Estimated travel time in seconds.
+        polyline:
+          type: string
+          description: Google Encoded Polyline (precision 5) of the route geometry.
+    PlaceSuggestion:
+      type: object
+      required: [place_id, primary_text, secondary_text]
+      properties:
+        place_id:
+          type: string
+        primary_text:
+          type: string
+          description: Main label, e.g. the place name.
+        secondary_text:
+          type: string
+          description: Supporting label, e.g. city / region.

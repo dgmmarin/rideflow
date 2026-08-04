@@ -1,0 +1,69 @@
+openapi: 3.1.0
+info:
+  title: RideFlow Pricing Service
+  version: 1.0.0
+  description: Deterministic upfront quotes. Surge and final-fare reconciliation are internal (gRPC).
+servers:
+  - url: https://api.rideflow.local/v1
+tags:
+  - name: pricing
+security:
+  - bearerAuth: []
+paths:
+  /quotes:
+    post:
+      tags: [pricing]
+      summary: Get an upfront fare estimate
+      operationId: createQuote
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pickup, dropoff, product_type]
+              properties:
+                pickup:
+                  $ref: 'common.yaml#/components/schemas/Location'
+                dropoff:
+                  $ref: 'common.yaml#/components/schemas/Location'
+                product_type:
+                  $ref: 'common.yaml#/components/schemas/ProductType'
+      responses:
+        '200':
+          description: A quote valid until expires_at.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Quote'
+        '400':
+          $ref: 'common.yaml#/components/responses/BadRequest'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    Quote:
+      type: object
+      required: [id, fare, product_type, distance_m, duration_s, expires_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        fare:
+          $ref: 'common.yaml#/components/schemas/Money'
+        surge_multiplier:
+          type: number
+          format: double
+          examples: [1.0]
+        product_type:
+          $ref: 'common.yaml#/components/schemas/ProductType'
+        distance_m:
+          type: integer
+        duration_s:
+          type: integer
+        expires_at:
+          type: string
+          format: date-time

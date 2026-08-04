@@ -1,0 +1,130 @@
+openapi: 3.1.0
+info:
+  title: RideFlow Payment Service
+  version: 1.0.0
+  description: >
+    Payment methods and per-trip charge status. Authorize/capture happen automatically
+    via events (TripStarted/TripCompleted); this REST surface manages methods and lets a
+    client read the charge state. All money is integer minor units.
+servers:
+  - url: https://api.rideflow.local/v1
+tags:
+  - name: payments
+security:
+  - bearerAuth: []
+paths:
+  /payment-methods:
+    get:
+      tags: [payments]
+      summary: List my payment methods
+      operationId: listPaymentMethods
+      responses:
+        '200':
+          description: The caller's payment methods.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PaymentMethod'
+    post:
+      tags: [payments]
+      summary: Add a payment method (tokenized by the PSP; no raw card data accepted)
+      operationId: addPaymentMethod
+      parameters:
+        - $ref: 'common.yaml#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [psp_token]
+              properties:
+                psp_token:
+                  type: string
+                  description: Token from the PSP SDK. The platform never sees the PAN.
+                set_default:
+                  type: boolean
+                  default: false
+      responses:
+        '201':
+          description: Method stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentMethod'
+        '400':
+          $ref: 'common.yaml#/components/responses/BadRequest'
+  /payment-methods/{methodId}:
+    delete:
+      tags: [payments]
+      summary: Remove a payment method
+      operationId: removePaymentMethod
+      parameters:
+        - name: methodId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Removed.
+        '409':
+          description: Cannot remove the only/default method while a trip is active.
+  /payments/{tripId}:
+    get:
+      tags: [payments]
+      summary: Get the charge status for a trip
+      operationId: getPayment
+      parameters:
+        - name: tripId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The charge for this trip.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Charge'
+        '404':
+          description: No charge for this trip.
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    PaymentMethod:
+      type: object
+      required: [id, brand, last4, is_default]
+      properties:
+        id:
+          type: string
+          format: uuid
+        brand:
+          type: string
+          examples: ["visa"]
+        last4:
+          type: string
+          examples: ["4242"]
+        is_default:
+          type: boolean
+    Charge:
+      type: object
+      required: [trip_id, state, amount]
+      properties:
+        trip_id:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum: [AUTHORIZED, CAPTURED, PARTIALLY_CAPTURED, VOIDED, REFUNDED, CAPTURE_FAILED]
+        amount:
+          $ref: 'common.yaml#/components/schemas/Money'

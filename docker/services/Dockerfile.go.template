@@ -1,0 +1,36 @@
+# RideFlow Go service image — one template for every service.
+# Build with:  docker build -f docker/services/Dockerfile.go.template \
+#                --build-arg SERVICE=auth -t rideflow/auth .
+# The SERVICE arg selects which cmd/server to compile and run.
+#
+# go.work monorepo: all services share the workspace. go work sync
+# reconciles modules and downloads dependencies at build time.
+
+# ---- build stage ---------------------------------------------------------
+FROM golang:1.25-alpine AS build
+WORKDIR /src
+
+# Copy all source. go.work coordinates service modules; `go work sync`
+# reconciles modules and populates go.work.sum before the build. In workspace
+# mode (Go 1.25+) the build runs with the default readonly module flag — do not
+# set -mod=mod, which is rejected when GOWORK is active.
+COPY . .
+
+ARG SERVICE
+RUN test -n "$SERVICE" || (echo "SERVICE build-arg is required" && exit 1)
+
+RUN go work sync && \
+    CGO_ENABLED=0 GOOS=linux go build \
+      -trimpath -ldflags="-s -w" \
+      -o /out/server ./services/${SERVICE}/cmd/server
+
+# ---- runtime stage -------------------------------------------------------
+# distroless static: no shell, no package manager, runs as non-root.
+FROM gcr.io/distroless/static-debian12:nonroot
+WORKDIR /
+COPY --from=build /out/server /server
+
+USER nonroot:nonroot
+EXPOSE 8080
+# Each service supports `-healthcheck` for the compose healthcheck probe.
+ENTRYPOINT ["/server"]

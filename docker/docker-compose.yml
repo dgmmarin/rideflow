@@ -1,0 +1,206 @@
+# RideFlow — local platform topology.
+#   docker compose up                          # full stack
+#   docker compose up postgres redis nats      # infra only
+#
+# Services marked [STUB] are placeholders — they pass health checks but have
+# no real logic. Replace SERVICE=stub with the real service name as each is
+# implemented (see docs/agile/05-backlog.md).
+
+x-go-build: &go-build
+  build:
+    context: ..
+    dockerfile: docker/services/Dockerfile.go.template
+  restart: unless-stopped
+  environment: &svc-env
+    APP_ENV: local
+    LOG_LEVEL: info
+    DATABASE_URL: postgres://rideflow:rideflow@postgres:5432/rideflow?sslmode=disable
+    REDIS_URL: redis://redis:6379
+    NATS_URL: nats://nats:4222
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis:    { condition: service_healthy }
+    nats:     { condition: service_healthy }
+
+x-healthcheck: &svc-healthcheck
+  healthcheck:
+    test: ["CMD", "/server", "-healthcheck"]
+    interval: 5s
+    timeout: 3s
+    retries: 12
+    start_period: 5s
+
+services:
+  # ---- infrastructure ----------------------------------------------------
+  postgres:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_USER: rideflow
+      POSTGRES_PASSWORD: rideflow
+      POSTGRES_DB: rideflow
+    ports: ["5432:5432"]
+    volumes:
+      - "pgdata:/var/lib/postgresql/data"
+      - "./postgres/init:/docker-entrypoint-initdb.d:ro"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rideflow -d rideflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["6379:6379"]
+    volumes: ["redisdata:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  nats:
+    image: nats:2-alpine
+    command: ["-js", "-m", "8222"]          # JetStream + monitoring
+    ports: ["4222:4222", "8222:8222"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8222/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  # ---- external stubs (things we don't own) [STUB] -----------------------
+  psp-stub:
+    <<: [*go-build, *svc-healthcheck]
+    build: { context: .., dockerfile: docker/services/Dockerfile.go.template, args: { SERVICE: stub } }
+    environment: { APP_ENV: local }
+
+  # Real maps service (keyless local provider by default; MAPS_PROVIDER=google in prod).
+  maps:
+    <<: [*go-build, *svc-healthcheck]
+    build: { context: .., dockerfile: docker/services/Dockerfile.go.template, args: { SERVICE: maps } }
+    environment: { APP_ENV: local, MAPS_PROVIDER: local }
+
+  # ---- implemented services ----------------------------------------------
+  auth:
+    <<: [*go-build, *svc-healthcheck]
+    build: { context: .., dockerfile: docker/services/Dockerfile.go.template, args: { SERVICE: auth } }
+    environment:
+      <<: *svc-env
+      DATABASE_URL: postgres://rideflow:rideflow@postgres:5432/rideflow_auth?sslmode=disable
+      JWT_SIGNING_KEY: dev-only-not-secret
+
+  # ---- stub services (implement per backlog priority) [STUB] -------------
+  user:
+    <<: [*go-build, *svc-healthcheck]
+    build: { context: .., dockerfile: docker/services/Dockerfile.go.template, args: { SERVICE: user } }
+    environment:
+      <<: *svc-env
+      DATABASE_URL: postgres://rideflow:rideflow@postgres:5432/rideflow_user?sslmode=disable
+
+  location:
+    <<: [*go-build, *svc-healthcheck]
+    build: { context: .., dockerfile: docker/services/Dockerfile.go.template, args: { SERVICE: location } }
+
+  matching:
+    <<: [*go-build, *svc-healthcheck]
+    build: { context: .., dockerfile: docker/services/Dockerfile.go.template, args: { SERVICE: matching } }
+    environment: { <<: *svc-env, TRIP_ADDR: "trip:8080", LOCATION_ADDR: "location:8080", RATING_ADDR: "rating:8080" }
+    depends_on:
+      redis:     { condition: service_healthy }
+      nats:      { condition: service_healthy }
+      location:  { condition: service_healthy }
+      trip:      { condition: service_healthy }
+      rating:    { condition: service_healthy }
+
+  trip:
+    <<: [*go-build, *svc-healthcheck]
+    build: { context: .., dockerfile: docker/services/Dockerfile.go.template, args: { SERVICE: trip } }
+    environment:
+      <<: *svc-env
+      DATABASE_URL: postgres://rideflow:rideflow@postgres:5432/rideflow_trip?sslmode=disable
+      PRICING_ADDR: "pricing:8080"
+      MAPS_URL: http://maps:8080
+    depends_on:
+      postgres:  { condition: service_healthy }
+      redis:     { condition: service_healthy }
+      nats:      { condition: service_healthy }
+      pricing:   { condition: service_healthy }
+      maps:      { condition: service_healthy }
+
+  pricing:
+    <<: [*go-build, *svc-healthcheck]
+    build: { context: .., dockerfile: docker/services/Dockerfile.go.template, args: { SERVICE: pricing } }
+    environment: { <<: *svc-env, MAPS_URL: http://maps:8080, LOCATION_ADDR: location:8080 }
+    depends_on:
+      postgres:  { condition: service_healthy }
+      redis:     { condition: service_healthy }
+      nats:      { condition: service_healthy }
+      maps:      { condition: service_healthy }
+      location:  { condition: service_healthy }
+
+  payment:
+    <<: [*go-build, *svc-healthcheck]
+    build: { context: .., dockerfile: docker/services/Dockerfile.go.template, args: { SERVICE: payment } }
+    environment:
+      <<: *svc-env
+      DATABASE_URL: postgres://rideflow:rideflow@postgres:5432/rideflow_payment?sslmode=disable
+      PSP_URL: http://psp-stub:8080
+    depends_on:
+      postgres:  { condition: service_healthy }
+      nats:      { condition: service_healthy }
+      psp-stub:  { condition: service_healthy }
+
+  rating:
+    <<: [*go-build, *svc-healthcheck]
+    build: { context: .., dockerfile: docker/services/Dockerfile.go.template, args: { SERVICE: rating } }
+    environment:
+      <<: *svc-env
+      DATABASE_URL: postgres://rideflow:rideflow@postgres:5432/rideflow_rating?sslmode=disable
+    depends_on:
+      postgres:  { condition: service_healthy }
+      redis:     { condition: service_healthy }
+      nats:      { condition: service_healthy }
+
+  notification:
+    <<: [*go-build, *svc-healthcheck]
+    build: { context: .., dockerfile: docker/services/Dockerfile.go.template, args: { SERVICE: notification } }
+    environment:
+      <<: *svc-env
+      DATABASE_URL: postgres://rideflow:rideflow@postgres:5432/rideflow_notification?sslmode=disable
+    depends_on:
+      postgres:  { condition: service_healthy }
+      nats:      { condition: service_healthy }
+
+  # ---- edge --------------------------------------------------------------
+  gateway:
+    <<: [*go-build, *svc-healthcheck]
+    build: { context: .., dockerfile: docker/services/Dockerfile.go.template, args: { SERVICE: api-gateway } }
+    ports: ["${GATEWAY_PORT:-18080}:8080"]   # host 8080 often taken; override with GATEWAY_PORT
+    environment:
+      <<: *svc-env
+      JWT_SIGNING_KEY: dev-only-not-secret
+      AUTH_ADDR:         auth:8080
+      USER_ADDR:         user:8080
+      TRIP_ADDR:         trip:8080
+      MATCHING_ADDR:     matching:8080
+      PRICING_ADDR:      pricing:8080
+      MAPS_ADDR:         maps:8080
+      PAYMENT_ADDR:      payment:8080
+      LOCATION_ADDR:     location:8080
+      RATING_ADDR:       rating:8080
+      NOTIFICATION_ADDR: notification:8080
+    depends_on:
+      auth:         { condition: service_healthy }
+      trip:         { condition: service_healthy }
+      matching:     { condition: service_healthy }
+      pricing:      { condition: service_healthy }
+      maps:         { condition: service_healthy }
+      payment:      { condition: service_healthy }
+      location:     { condition: service_healthy }
+      rating:       { condition: service_healthy }
+      notification: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  redisdata:

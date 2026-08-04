@@ -1,0 +1,148 @@
+openapi: 3.1.0
+info:
+  title: RideFlow Auth Service
+  version: 1.0.0
+  description: Passwordless phone + OTP authentication. Issues short-lived access JWTs and rotating refresh tokens.
+servers:
+  - url: https://api.rideflow.local/v1
+    description: Local gateway
+tags:
+  - name: auth
+paths:
+  /auth/otp:
+    post:
+      tags: [auth]
+      summary: Request a one-time passcode for a phone number
+      operationId: requestOtp
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone]
+              properties:
+                phone:
+                  type: string
+                  description: E.164 phone number.
+                  examples: ["+15551230000"]
+      responses:
+        '202':
+          description: OTP dispatched (via SMS). Always 202 even for unknown numbers, to avoid enumeration.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [challenge_id, expires_at]
+                properties:
+                  challenge_id:
+                    type: string
+                  expires_at:
+                    type: string
+                    format: date-time
+        '429':
+          description: Too many requests for this phone.
+          content:
+            application/json:
+              schema:
+                $ref: 'common.yaml#/components/schemas/Error'
+  /auth/verify:
+    post:
+      tags: [auth]
+      summary: Verify an OTP and receive tokens
+      operationId: verifyOtp
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [challenge_id, code]
+              properties:
+                challenge_id:
+                  type: string
+                code:
+                  type: string
+                  examples: ["482913"]
+      responses:
+        '200':
+          description: Verified. Tokens issued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '401':
+          description: Incorrect code.
+          content:
+            application/json:
+              schema:
+                $ref: 'common.yaml#/components/schemas/Error'
+        '410':
+          description: Challenge expired or attempts exhausted.
+          content:
+            application/json:
+              schema:
+                $ref: 'common.yaml#/components/schemas/Error'
+  /auth/refresh:
+    post:
+      tags: [auth]
+      summary: Exchange a refresh token for a new token pair (rotating)
+      operationId: refreshToken
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token:
+                  type: string
+      responses:
+        '200':
+          description: New rotated token pair; the old refresh token is invalidated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '401':
+          $ref: 'common.yaml#/components/responses/Unauthorized'
+  /auth/logout:
+    post:
+      tags: [auth]
+      summary: Revoke the current session
+      operationId: logout
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Session revoked.
+        '401':
+          $ref: 'common.yaml#/components/responses/Unauthorized'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    TokenPair:
+      type: object
+      required: [access_token, refresh_token, token_type, expires_in]
+      properties:
+        access_token:
+          type: string
+          description: Short-lived JWT with subject and role claim.
+        refresh_token:
+          type: string
+          description: Long-lived, rotating, revocable.
+        token_type:
+          type: string
+          const: Bearer
+        expires_in:
+          type: integer
+          description: Access token lifetime in seconds.
+          examples: [900]
